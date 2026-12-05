@@ -14,7 +14,7 @@ jobs:
         with:
           ref: foundation
           persist-credentials: true
-      - uses: actions/setup-node@1e60f620b9541d1fbd8fcf4a03a1c8e88e8c6a2f
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 22
       - name: Generate lockfile
