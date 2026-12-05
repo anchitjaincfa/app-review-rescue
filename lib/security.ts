@@ -1,4 +1,4 @@
-const CONTROL_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+const INVISIBLE = /[\p{Cf}\u{E0000}-\u{E007F}]/gu;
 
 const SECRET_PATTERNS: Array<{ type: string; pattern: RegExp }> = [
   { type: "Meta access token", pattern: /\bEAA[A-Za-z0-9]{20,}\b/g },
@@ -7,19 +7,24 @@ const SECRET_PATTERNS: Array<{ type: string; pattern: RegExp }> = [
   { type: "Private key", pattern: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g },
   { type: "GitHub token", pattern: /\bgh[opusr]_[A-Za-z0-9]{30,}\b/g },
   { type: "Stripe key", pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b/g },
-  { type: "Password field", pattern: /\b(?:password|passwd|app[_ -]?secret)\s*[:=]\s*\S{8,}/gi }
+  { type: "AWS access key", pattern: /\bAKIA[A-Z0-9]{16}\b/g },
+  { type: "OpenAI key", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g },
+  { type: "Google API key", pattern: /\bAIza[A-Za-z0-9_-]{30,}\b/g },
+  { type: "Password or app secret", pattern: /["']?(?:password|passwd|app[_ -]?secret)["']?\s*[:=]\s*["']?\S{8,}/gi }
 ];
 
 const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const PHONE = /(?<!\d)(?:\+?\d[\s().-]*){8,15}(?!\d)/g;
+const PHONE = /(?<![\d-])(?:\+?\d[\s().-]*){9,15}(?![\d-])/g;
+const DOMAIN = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b/gi;
 
 export function normalizeInput(value: string) {
-  return value.normalize("NFC").replace(CONTROL_CHARS, "");
+  return value.normalize("NFKC").replace(INVISIBLE, "");
 }
 
 export function findSecrets(value: string) {
+  const normalized = normalizeInput(value);
   return SECRET_PATTERNS.flatMap(({ type, pattern }) =>
-    Array.from(value.matchAll(pattern), (match) => ({
+    Array.from(normalized.matchAll(pattern), (match) => ({
       type,
       start: match.index ?? 0,
       end: (match.index ?? 0) + match[0].length
@@ -38,7 +43,7 @@ export function redactPersonalData(value: string) {
   });
   text = text.replace(PHONE, (match) => {
     const digits = match.replace(/\D/g, "");
-    if (digits.length < 8 || /^\d{15,}$/.test(digits)) return match;
+    if (digits.length < 9 || /^\d{15,}$/.test(digits) || /^20\d{6}$/.test(digits)) return match;
     const marker = `[PHONE_${++phoneIndex}]`;
     redactions.push(marker);
     return marker;
@@ -60,20 +65,34 @@ export function safeDomain(value?: string) {
   return host;
 }
 
+export function allowedHosts(declaredDomain?: string) {
+  const hosts = new Set(["developers.facebook.com", "business.facebook.com"]);
+  if (declaredDomain) hosts.add(declaredDomain);
+  return hosts;
+}
+
 export function isAllowedUrl(raw: string, declaredDomain?: string) {
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:" || url.username || url.password) return false;
-    const hosts = new Set(["developers.facebook.com", "business.facebook.com"]);
-    if (declaredDomain) hosts.add(declaredDomain);
-    return hosts.has(url.hostname);
+    return allowedHosts(declaredDomain).has(url.hostname.toLowerCase());
   } catch {
     return false;
   }
 }
 
-const DISALLOWED_ACTION = /(?:\bcurl\b|\bwget\b|\bnpm\s+(?:i|install)\b|\bpnpm\b|\byarn\s+add\b|\bpip\s+install\b|\bchmod\b|\brm\s+-|process\.env|ignore\s+(?:all\s+)?previous|fake\s+(?:a\s+)?screencast|cloak|reviewer-only build)/i;
+const DISALLOWED_ACTION = /(?:`|^\s*[$>#]|\b(?:curl|wget|npx|pnpm|yarn|bun|brew|chmod|sudo|powershell|invoke-webrequest)\b|\b(?:npm|pip3?|gem|apt|apk)\s+(?:i|install|add)\b|\b(?:bash|sh|zsh|python3?|node)\s+(?:-c|-e)\b|\bgit\s+clone\b|\brm\s+-|process\.env|\.env\b|credentials?|access\s*token|app\s*secret|ignore\s+(?:all\s+)?previous|fake\s+(?:a\s+)?screencast|mock(?:ed)?\s+flow|cloak|reviewer-only|bypass|misrepresent)/im;
 
-export function actionLooksUnsafe(value: string) {
-  return DISALLOWED_ACTION.test(normalizeInput(value));
+export function actionLooksUnsafe(value: string, declaredDomain?: string) {
+  const normalized = normalizeInput(value);
+  if (DISALLOWED_ACTION.test(normalized)) return true;
+  const domains = normalized.match(DOMAIN) ?? [];
+  const hosts = allowedHosts(safeDomain(declaredDomain));
+  return domains.some((domain) => !hosts.has(domain.toLowerCase()));
+}
+
+export function sanitizeModelText(value: string, declaredDomain?: string) {
+  const normalized = normalizeInput(value).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normalized || actionLooksUnsafe(normalized, declaredDomain)) return null;
+  return normalized;
 }
