@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 import { SAMPLE_REJECTION, SAMPLE_REPORT } from "@/lib/sample";
 import type { Report } from "@/lib/schemas";
 
@@ -24,7 +24,7 @@ export function Analyzer() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const resultRef = useRef<HTMLDivElement>(null);
-  const count = useMemo(() => text.length.toLocaleString(), [text.length]);
+  const count = text.length.toLocaleString();
 
   function showReport(next: Report) {
     setReport(next);
@@ -42,6 +42,7 @@ export function Analyzer() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     setState("loading");
+    setReport(null);
     setError("");
     try {
       const response = await fetch("/api/analyze", {
