@@ -80,7 +80,7 @@ export async function POST(request: Request) {
     if (process.env.ANALYSIS_ENABLED !== "true") {
       return NextResponse.json({ error: "Analysis is temporarily in sample-only mode.", requestId }, { status: 503 });
     }
-    if (request.headers.get("content-type")?.split(";")[0] !== "application/json") {
+    if (request.headers.get("content-type")?.split(";")[0].toLowerCase() !== "application/json") {
       return NextResponse.json({ error: "Expected application/json.", requestId }, { status: 415 });
     }
     if (!validOrigin(request)) {
@@ -89,9 +89,19 @@ export async function POST(request: Request) {
 
     stage = "parse";
     const rawBody = await readLimitedBody(request);
-    const raw = JSON.parse(rawBody) as Record<string, unknown>;
-    if (typeof raw.rejectionText === "string") raw.rejectionText = normalizeInput(raw.rejectionText);
-    const parsed = requestSchema.safeParse(raw);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "Malformed JSON.", requestId }, { status: 400 });
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return NextResponse.json({ error: "Expected a JSON object.", requestId }, { status: 400 });
+    }
+    const normalized = { ...(raw as Record<string, unknown>) };
+    if (typeof normalized.rejectionText === "string") normalized.rejectionText = normalizeInput(normalized.rejectionText);
+    if (typeof normalized.submissionGoal === "string") normalized.submissionGoal = normalizeInput(normalized.submissionGoal);
+    const parsed = requestSchema.safeParse(normalized);
     if (!parsed.success) {
       return NextResponse.json({
         error: "Check the submitted fields.",
@@ -104,7 +114,8 @@ export async function POST(request: Request) {
     surface = parsed.data.surface;
 
     stage = "secret_check";
-    const secrets = findSecrets(parsed.data.rejectionText);
+    const combinedInput = [parsed.data.rejectionText, parsed.data.submissionGoal].join("\n");
+    const secrets = findSecrets(combinedInput);
     if (secrets.length) {
       return NextResponse.json({
         error: "Remove high-confidence secrets before analysis.",
@@ -118,8 +129,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "This does not look like a supported App Review rejection.", requestId }, { status: 422 });
     }
 
-    const redacted = redactPersonalData(parsed.data.rejectionText);
-    const safeInput = { ...parsed.data, rejectionText: redacted.text };
+    const redactedRejection = redactPersonalData(parsed.data.rejectionText);
+    const redactedGoal = redactPersonalData(parsed.data.submissionGoal);
+    const safeInput = {
+      ...parsed.data,
+      rejectionText: redactedRejection.text,
+      submissionGoal: redactedGoal.text
+    };
 
     stage = "model";
     const controller = new AbortController();
@@ -138,7 +154,7 @@ export async function POST(request: Request) {
       const report = finalizeReport(safeInput, result.output);
       logSafe({ requestId, stage: "complete", durationMs: Date.now() - started, inputLengthBucket: lengthBucket(inputLength), surface });
       return NextResponse.json(
-        { report, redactions: redacted.redactions.length, requestId },
+        { report, redactions: redactedRejection.redactions.length + redactedGoal.redactions.length, requestId },
         { headers: { "Cache-Control": "no-store" } }
       );
     } finally {
