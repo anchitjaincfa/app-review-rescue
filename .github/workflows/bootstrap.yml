@@ -17,8 +17,6 @@ jobs:
       - uses: actions/setup-node@1e60f620b9541d1fbd8fcf4a03a1c8e88e8c6a2f
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
       - name: Generate lockfile
         run: npm install --package-lock-only --ignore-scripts
       - name: Install
