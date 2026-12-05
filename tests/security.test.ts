@@ -5,7 +5,7 @@ describe("input security", () => {
   it("detects high-confidence secrets without returning their values", () => {
     const input = "Bearer abcdefghijklmnopqrstuvwxyz123456 and password: correct-horse-battery";
     const results = findSecrets(input);
-    expect(results.map((item) => item.type)).toEqual(["Bearer token", "Password field"]);
+    expect(results.map((item) => item.type)).toEqual(["Bearer token", "Password or app secret"]);
     expect(JSON.stringify(results)).not.toContain("correct-horse");
   });
 
