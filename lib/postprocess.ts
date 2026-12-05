@@ -1,10 +1,10 @@
 import { PERMISSIONS } from "@/lib/catalog";
 import type { AnalyzeRequest, ModelReport, SafeAction } from "@/lib/schemas";
-import { actionLooksUnsafe, isAllowedUrl, safeDomain } from "@/lib/security";
+import { actionLooksUnsafe, isAllowedUrl, safeDomain, sanitizeModelText } from "@/lib/security";
 import { renderAgentBrief } from "@/lib/agent-brief";
 
 function comparable(value: string) {
-  return value.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+  return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function verifiedEvidence(input: string, report: ModelReport) {
@@ -16,12 +16,18 @@ function verifiedEvidence(input: string, report: ModelReport) {
 }
 
 function safeAction(action: SafeAction, verifiedIds: Set<string>, declaredDomain?: string) {
-  const combined = [action.title, action.subject, action.change, action.expectedResult, action.verification].join("\n");
-  if (actionLooksUnsafe(combined)) return false;
-  const urls = combined.match(/https?:\/\/[^\s)>\]}]+/g) ?? [];
+  const fields = [action.title, action.subject, action.change, action.expectedResult, action.verification];
+  if (fields.some((value) => !sanitizeModelText(value, declaredDomain))) return false;
+  const combined = fields.join(" ");
+  if (actionLooksUnsafe(combined, declaredDomain)) return false;
+  const urls = combined.match(/https?:\/\/[^\s)>\]}]+/gi) ?? [];
   if (urls.some((url) => !isAllowedUrl(url, safeDomain(declaredDomain)))) return false;
   if (action.basis === "reviewer_stated" && !action.evidenceIds.some((id) => verifiedIds.has(id))) return false;
   return true;
+}
+
+function safeList(values: string[], declaredDomain?: string) {
+  return values.map((value) => sanitizeModelText(value, declaredDomain)).filter((value): value is string => Boolean(value));
 }
 
 export function finalizeReport(input: AnalyzeRequest, report: ModelReport) {
@@ -38,16 +44,22 @@ export function finalizeReport(input: AnalyzeRequest, report: ModelReport) {
         ? "medium"
         : "low";
 
+  const summary = sanitizeModelText(report.summary, input.declaredDomain) ??
+    `The analysis produced ${actions.length} typed remediation action${actions.length === 1 ? "" : "s"}.`;
   const safeReport = {
     ...report,
+    summary,
     evidence,
     actions,
-    confidence,
-    verifiedEvidenceIds: [...verifiedIds],
+    missingInformation: safeList(report.missingInformation, input.declaredDomain),
+    screencastSteps: safeList(report.screencastSteps, input.declaredDomain),
+    reviewerNotes: safeList(report.reviewerNotes, input.declaredDomain),
     caveats: [
-      ...report.caveats,
+      ...safeList(report.caveats, input.declaredDomain),
       "Independent guidance; not affiliated with Meta, not legal advice, and no approval is guaranteed."
-    ]
+    ],
+    confidence,
+    verifiedEvidenceIds: [...verifiedIds]
   };
   return { ...safeReport, agentBriefMarkdown: renderAgentBrief(safeReport) };
 }
